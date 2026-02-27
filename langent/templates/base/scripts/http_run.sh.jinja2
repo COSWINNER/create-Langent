@@ -1,0 +1,43 @@
+#!/bin/bash
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK_DIR="${WORKSPACE_PATH:-$(dirname "$SCRIPT_DIR")}"
+PORT={{http_port}}
+
+usage() {
+  echo "用法: $0 [-p <端口>]"
+  echo ""
+  echo "参数说明:"
+  echo "  -p <端口>    HTTP 服务端口 (默认: {{http_port}})"
+  echo "  -h           显示帮助信息"
+}
+
+while getopts "p:h" opt; do
+  case "$opt" in
+    p)
+      PORT="$OPTARG"
+      ;;
+    h)
+      usage
+      exit 0
+      ;;
+    \?)
+      echo "无效选项: -$OPTARG"
+      usage
+      exit 1
+      ;;
+  esac
+done
+
+cd "$WORK_DIR"
+
+# Load environment variables
+if [ -f "${SCRIPT_DIR}/load_env.sh" ]; then
+  echo "Loading environment variables..."
+  source "${SCRIPT_DIR}/load_env.sh"
+fi
+
+echo "Starting HTTP server on port $PORT..."
+uv run python src/main.py -m http -p $PORT

@@ -1,0 +1,10 @@
+{
+  "project_name": "Agent-ctl-UI",
+  "project_slug": "agent-ctl-ui",
+  "project_desc": "使用Agent控制前端UI",
+  "author": "why-u22",
+  "email": "why-u22@123.com",
+  "http_port": 8987,
+  "enable_docker": true,
+  "python_version": "3.12"
+}

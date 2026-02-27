@@ -1,0 +1,90 @@
+"""
+文件读取工具
+
+支持读取各种格式的文件。
+"""
+
+from pathlib import Path
+from typing import Optional, Union
+
+
+def read_file(file_path: str, encoding: str = "utf-8") -> str:
+    """
+    读取文本文件内容
+
+    Args:
+        file_path: 文件路径
+        encoding: 文件编码
+
+    Returns:
+        文件内容
+
+    Raises:
+        FileNotFoundError: 文件不存在
+        UnicodeDecodeError: 解码失败
+    """
+    path = Path(file_path)
+
+    if not path.exists():
+        raise FileNotFoundError(f"文件不存在: {file_path}")
+
+    if not path.is_file():
+        raise ValueError(f"路径不是文件: {file_path}")
+
+    return path.read_text(encoding=encoding)
+
+
+def read_lines(
+    file_path: str,
+    encoding: str = "utf-8",
+    skip_empty: bool = True,
+    strip: bool = True,
+) -> list[str]:
+    """
+    按行读取文件
+
+    Args:
+        file_path: 文件路径
+        encoding: 文件编码
+        skip_empty: 是否跳过空行
+        strip: 是否去除每行首尾空白
+
+    Returns:
+        行列表
+    """
+    content = read_file(file_path, encoding)
+    lines = content.splitlines()
+
+    if skip_empty:
+        lines = [line for line in lines if line.strip()]
+
+    if strip:
+        lines = [line.strip() for line in lines]
+
+    return lines
+
+
+def read_file_range(
+    file_path: str,
+    start_line: int = 0,
+    end_line: Optional[int] = None,
+    encoding: str = "utf-8",
+) -> str:
+    """
+    读取文件的指定行范围
+
+    Args:
+        file_path: 文件路径
+        start_line: 起始行号（从 0 开始）
+        end_line: 结束行号（不包含），None 表示到文件末尾
+        encoding: 文件编码
+
+    Returns:
+        指定行的内容
+    """
+    lines = read_lines(file_path, encoding, skip_empty=False, strip=False)
+
+    if end_line is None:
+        end_line = len(lines)
+
+    return "\n".join(lines[start_line:end_line])

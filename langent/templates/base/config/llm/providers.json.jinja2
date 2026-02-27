@@ -1,0 +1,57 @@
+{
+    "_comment": "LLM 提供商配置。可以添加任意名称的供应商，只要 type 是 'openai' 或 'anthropic'。",
+    "providers": {
+        "openai": {
+            "type": "openai",
+            "base_url": "https://api.openai.com/v1",
+            "api_key_env": "OPENAI_API_KEY",
+            "models": ["gpt-4o", "gpt-4o-mini", "o3-mini"]
+        },
+        "anthropic": {
+            "type": "anthropic",
+            "api_key_env": "ANTHROPIC_API_KEY",
+            "models": ["claude-3-5-sonnet", "claude-3-5-haiku"]
+        },
+        "doubao": {
+            "type": "openai",
+            "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+            "api_key_env": "DOUBAO_API_KEY",
+            "models": ["doubao-pro-32k", "doubao-pro-128k", "doubao-lite-32k"]
+        },
+        "deepseek": {
+            "type": "openai",
+            "base_url": "https://api.deepseek.com",
+            "api_key_env": "DEEPSEEK_API_KEY",
+            "models": ["deepseek-chat", "deepseek-coder", "deepseek-reasoner"]
+        },
+        "modelscope": {
+            "_comment": "ModelScope魔搭社区 - 使用OpenAI兼容接口",
+            "type": "openai",
+            "base_url": "https://api-inference.modelscope.cn/v1",
+            "api_key_env": "MODELSCOPE_API_KEY",
+            "models": [
+                "Qwen/Qwen3-235B-A22B-Instruct-2507",
+                "Qwen/Qwen2.5-72B-Instruct",
+                "Qwen/Qwen3-VL-235B-A22B-Instruct"
+            ]
+        },
+        "openrouter": {
+            "_comment": "openrouter",
+            "type": "openai",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key_env": "OPENROUTER_API_KEY",
+            "models": [
+                "z-ai/glm-4.6v"
+            ]
+        },
+        "_example_custom_provider": {
+            "_comment": "示例：添加自定义 OpenAI 兼容的供应商",
+            "type": "openai",
+            "base_url": "https://your-custom-api.com/v1",
+            "api_key_env": "YOUR_CUSTOM_API_KEY",
+            "models": ["custom-model-1", "custom-model-2"]
+        }
+    },
+    "default_provider": "{{ LLM_PROVIDER }}",
+    "default_model": "{{ MODEL_NAME }}"
+}

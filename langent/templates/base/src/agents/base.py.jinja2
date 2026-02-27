@@ -1,0 +1,105 @@
+"""
+Agent基类模块
+
+定义所有Agent必须继承的基类，规定统一的接口和方法。
+"""
+
+from abc import ABC, abstractmethod
+from typing import List, Any, Optional
+
+from langchain_core.tools import BaseTool
+
+
+class BaseAgent(ABC):
+    """
+    Agent基类，所有Agent必须继承此类
+
+    子类必须实现以下抽象属性和方法：
+    - agent_name: 返回Agent的唯一标识名称
+    - description: 返回Agent的描述
+    - get_tools: 返回该Agent使用的工具列表
+    - get_middleware: 返回该Agent使用的中间件列表
+    - build: 构建并返回编译后的Agent图实例
+    """
+
+    @property
+    @abstractmethod
+    def agent_name(self) -> str:
+        """
+        Agent名称，必须与配置文件中的agent_name匹配
+
+        Returns:
+            str: Agent的唯一标识名称
+        """
+        pass
+
+    @property
+    @abstractmethod
+    def description(self) -> str:
+        """
+        Agent描述
+
+        Returns:
+            str: Agent的功能描述
+        """
+        pass
+
+    @abstractmethod
+    def get_tools(self) -> List[BaseTool]:
+        """
+        返回该Agent使用的工具列表
+
+        Returns:
+            List[BaseTool]: 工具列表
+        """
+        pass
+
+    @abstractmethod
+    def get_middleware(self) -> List[Any]:
+        """
+        返回该Agent使用的中间件列表
+
+        Returns:
+            List[Any]: 中间件列表
+        """
+        pass
+
+    @abstractmethod
+    def build(self, ctx: Optional[Any] = None) -> Any:
+        """
+        构建并返回编译后的Agent图实例
+
+        Args:
+            ctx: 可选的执行上下文
+
+        Returns:
+            Any: 编译后的Agent图实例
+        """
+        pass
+
+    def is_enabled(self) -> bool:
+        """
+        是否启用该Agent
+
+        子类可以覆盖此方法以根据配置动态启用/禁用
+
+        Returns:
+            bool: True表示启用，False表示禁用
+        """
+        return True
+
+    def get_config(self) -> dict:
+        """
+        获取该Agent的配置
+
+        默认从配置文件中加载，子类可以覆盖
+
+        Returns:
+            dict: Agent配置字典
+        """
+        from src.core.config import get_config
+        import os
+
+        workspace_path = os.getenv("WORKSPACE_PATH", os.getcwd())
+        cfg = get_config(workspace_path)
+        return cfg.get_llm_config(self.agent_name)

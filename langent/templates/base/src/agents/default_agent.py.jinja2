@@ -1,0 +1,78 @@
+"""
+默认Agent实现
+
+提供通用的Agent功能，使用默认工具集和中间件。
+"""
+
+from typing import List, Any, Optional
+
+from langchain_core.tools import BaseTool
+
+from src.agents.base import BaseAgent
+from src.agents.agent_builder import AgentBuilder
+from src.tools import DEFAULT_TOOLS
+from src.middleware import DEFAULT_MIDDLEWARE
+
+
+class DefaultAgent(BaseAgent):
+    """
+    默认Agent
+
+    提供通用的AI助手功能，使用默认工具集和中间件。
+    硬编码 agent_name="default"，与 default.json 配置匹配。
+    """
+
+    @property
+    def agent_name(self) -> str:
+        """
+        Agent名称
+
+        Returns:
+            str: "default"，与配置文件 default.json 匹配
+        """
+        return "default"
+
+    @property
+    def description(self) -> str:
+        """
+        Agent描述
+
+        Returns:
+            str: 描述信息
+        """
+        return "默认通用助手，提供基础的AI对话功能"
+
+    def get_tools(self) -> List[BaseTool]:
+        """
+        返回该Agent使用的工具列表
+
+        Returns:
+            List[BaseTool]: 默认工具列表
+        """
+        return DEFAULT_TOOLS
+
+    def get_middleware(self) -> List[Any]:
+        """
+        返回该Agent使用的中间件列表
+
+        Returns:
+            List[Any]: 默认中间件列表
+        """
+        return DEFAULT_MIDDLEWARE
+
+    def build(self, ctx: Optional[Any] = None):
+        """
+        构建并返回编译后的Agent图实例
+
+        Args:
+            ctx: 可选的执行上下文
+
+        Returns:
+            编译后的Agent图实例
+        """
+        builder = AgentBuilder(
+            agent_name=self.agent_name,
+            tools=self.get_tools(),
+            middleware=self.get_middleware()
+        )
+        return builder.build(ctx)

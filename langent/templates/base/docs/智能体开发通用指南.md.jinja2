@@ -1,0 +1,916 @@
+# 智能体项目开发通用指南
+
+> 基于 LangChain 1.0 + LangGraph 1.0 | 2025 版
+
+> 本指南结合实际项目经验与 LangGraph 1.0 稳定版 API，提供生产级智能体开发的完整模式与最佳实践。
+
+---
+
+## 目录
+
+1. [核心概念](#1-核心概念)
+2. [项目架构设计](#2-项目架构设计)
+3. [状态管理](#3-状态管理)
+4. [记忆系统](#4-记忆系统)
+5. [节点与边的设计](#5-节点与边的设计)
+6. [工具开发](#6-工具开发)
+7. [中间件开发](#7-中间件开发)
+8. [流式输出](#8-流式输出)
+9. [错误处理与重试](#9-错误处理与重试)
+10. [附录：LangGraph 1.0 变更](#附录langgraph-10-变更)
+
+---
+
+## 1. 核心概念
+
+### 1.1 LangGraph 1.0 核心 API
+
+```python
+from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.memory import MemorySaver
+
+# 1. 定义状态
+class State(TypedDict):
+    messages: Annotated[list, add_messages]
+    count: int
+
+# 2. 创建图构建器
+builder = StateGraph(State)
+
+# 3. 添加节点
+builder.add_node("node_a", node_a_function)
+builder.add_node("node_b", node_b_function)
+
+# 4. 定义边（控制流）
+builder.add_edge(START, "node_a")
+builder.add_edge("node_a", "node_b")
+builder.add_edge("node_b", END)
+
+# 5. 编译（可选添加检查点）
+graph = builder.compile(checkpointer=MemorySaver())
+```
+
+---
+
+## 2. 项目架构设计
+
+### 2.1 推荐目录结构
+
+```
+project/
+├── src/
+│   ├── main.py                 # FastAPI 服务入口
+│   ├── agents/                 # Agent 模式
+│   │   └── agent.py            # build_agent() 函数
+│   ├── middleware/             # 中间件模块
+│   │   ├── __init__.py         # 导出 DEFAULT_MIDDLEWARE
+│   │   ├── logging_middleware.py  # 日志中间件
+│   │   └── state_middleware.py    # 状态管理中间件
+│   ├── tools/                  # 工具定义
+│   │   └── __init__.py
+│   ├── storage/                # 存储层
+│   │   ├── memory/             # 状态持久化
+│   │   │   └── memory_saver.py # get_memory_saver()
+│   │   ├── database/           # 数据库连接
+│   │   └── s3/                 # 文件存储
+│   └── utils/                  # 工具模块
+│       ├── helper/             # graph_helper.py
+│       ├── log/                # 日志系统
+│       ├── messages/           # 消息协议
+│       └── error/              # 错误分类
+├── config/
+│   └── agent_llm_config.json   # Agent 配置
+├── scripts/                    # 运行脚本
+├── requirements.txt
+└── CLAUDE.md
+```
+
+### 2.2 服务层抽象（统一执行接口）
+
+```python
+# src/main.py
+class GraphService:
+    """统一的图执行服务"""
+
+    def __init__(self):
+        self.graph = self._get_graph()
+        self.error_classifier = ErrorClassifier()
+
+    async def run(self, payload: Dict, ctx: Context) -> Dict:
+        """同步执行"""
+        config = {"configurable": {"thread_id": ctx.run_id}}
+        return await self.graph.ainvoke(payload, config=config)
+
+    async def stream_sse(self, payload: Dict, ctx: Context) -> AsyncGenerator[str, None]:
+        """SSE 流式执行"""
+        config = {"configurable": {"thread_id": ctx.run_id}}
+        async for chunk in self.graph.astream(payload, config=config):
+            yield self._sse_event(chunk)
+
+```
+
+**好处**：
+- 专注于 Agent 模式
+- 统一的 HTTP API（`/run`、`/stream_run`）
+- 统一的错误处理、日志、监控
+
+---
+
+## 3. 状态管理
+
+### 3.1 状态定义与 Reducer
+
+```python
+from typing import Annotated, TypedDict
+from langgraph.graph.message import add_messages
+from operator import add
+
+# 内置 reducer: add_messages（追加消息）
+# 内置 reducer: add（数值求和）
+# 自定义 reducer: lambda old, new: new  # 覆盖
+
+class AgentState(MessagesState):
+    """Agent 状态定义"""
+    # 追加消息（内置 reducer）
+    messages: Annotated[list[AnyMessage], add_messages]
+
+    # 覆盖更新（默认行为）
+    current_step: str
+
+    # 数值累加
+    total_tokens: Annotated[int, add]
+
+# 自定义 Reducer：滑动窗口
+MAX_MESSAGES = 40
+
+def _windowed_messages(old, new):
+    """只保留最近 MAX_MESSAGES 条消息"""
+    return add_messages(old, new)[-MAX_MESSAGES:]
+
+class WindowedState(MessagesState):
+    messages: Annotated[list[AnyMessage], _windowed_messages]
+```
+
+### 3.2 Reducer 行为对比
+
+| Reducer | 行为 | 用途 |
+|---------|------|------|
+| `add_messages` | 追加列表 | 对话历史 |
+| `add`（operator） | 数值求和 | 计数器、累加器 |
+| `lambda old, new: new` | 覆盖 | 状态更新 |
+| 自定义函数 | 自定义逻辑 | 滑动窗口、去重等 |
+
+### 3.3 子图状态共享
+
+```python
+# 父图状态
+const ParentState = Annotation.Root({
+    parent_field: Annotation<string>
+})
+
+# 子图状态（共享 parent_field）
+const ChildState = Annotation.Root({
+    parent_field: Annotation<string>  # 共享
+    child_field: Annotation<string>   # 独有
+})
+```
+
+---
+
+## 4. 记忆系统
+
+### 4.1 检查点（Checkpoint）机制
+
+检查点是 LangGraph 实现记忆的核心抽象。每次执行"超步"（superstep）时保存状态快照。
+
+```
+执行流:
+Input → [Checkpoint 1] → Node A → [Checkpoint 2] → Node B → [Checkpoint 3] → Output
+                              ↓                              ↓
+                         可恢复点 A                      可恢复点 B
+```
+
+### 4.2 三种检查点存储
+
+| 存储类型 | 使用场景 | 安装 |
+|----------|----------|------|
+| `MemorySaver` | 开发、测试 | 无需额外安装 |
+| `SqliteSaver` | 小规模生产 | `pip install langgraph-checkpoint-sqlite` |
+| `AsyncPostgresSaver` | 大规模生产 | `pip install langgraph-checkpoint-postgres` |
+
+```python
+# 1. MemorySaver（内存）
+from langgraph.checkpoint.memory import MemorySaver
+checkpointer = MemorySaver()
+
+# 2. SqliteSaver（本地文件）
+from langgraph.checkpoint.sqlite import SqliteSaver
+checkpointer = SqliteSaver.from_conn_string("checkpoints.db")
+
+# 3. AsyncPostgresSaver（生产环境）
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg_pool import AsyncConnectionPool
+
+pool = AsyncConnectionPool(conninfo=db_url)
+checkpointer = AsyncPostgresSaver(pool)
+await checkpointer.setup()  # 首次使用需创建表
+```
+
+### 4.3 会话隔离与 Thread ID
+
+```python
+# 客户端请求
+payload = {
+    "messages": [{"role": "user", "content": "你好"}],
+    "session_id": "user_123"  # 会话标识
+}
+
+# 映射到 thread_id
+config = {
+    "configurable": {
+        "thread_id": payload["session_id"]  # 会话隔离键
+    }
+}
+
+# 执行时会自动加载该 thread 的历史状态
+result = await graph.ainvoke(payload, config=config)
+```
+
+### 4.4 状态历史查询
+
+```python
+# 获取当前状态
+snapshot = graph.get_state(config)
+print(snapshot.values)      # 状态值
+print(snapshot.next)        # 下一步执行的节点
+print(snapshot.metadata)    # 元数据
+
+# 获取历史状态
+for state in graph.get_state_history(config):
+    print(f"Step: {state.next}, Values: {state.values}")
+
+# 时间旅行：恢复到历史检查点
+past_config = graph.get_state_history(config)[5].config
+result = graph.invoke(new_input, config=past_config)
+```
+
+### 4.5 记忆系统设计最佳实践
+
+```python
+# 双层记忆设计
+class MemoryManager:
+    """记忆管理器：双策略自动降级"""
+
+    _instance = None
+    _checkpointer = None
+
+    def get_checkpointer(self) -> BaseCheckpointSaver:
+        if self._checkpointer:
+            return self._checkpointer
+
+        # 尝试 PostgreSQL
+        db_url = os.getenv("PGDATABASE_URL")
+        if db_url:
+            try:
+                pool = AsyncConnectionPool(conninfo=db_url)
+                self._checkpointer = AsyncPostgresSaver(pool)
+                await self._checkpointer.setup()
+                return self._checkpointer
+            except Exception as e:
+                logger.warning(f"Postgres unavailable: {e}")
+
+        # 降级到 MemorySaver
+        self._checkpointer = MemorySaver()
+        logger.warning("Using MemorySaver - data not persisted")
+        return self._checkpointer
+```
+
+---
+
+## 5. 节点与边的设计
+
+### 5.1 节点函数签名
+
+```python
+from typing_extensions import TypedDict
+
+class State(TypedDict):
+    input: str
+    output: str
+    history: list[str]
+
+# 标准：接收 State，返回更新（部分状态）
+def my_node(state: State) -> dict:
+    """标准节点函数"""
+    result = process(state["input"])
+    # 只返回需要更新的字段
+    return {
+        "output": result,
+        # history 会自动追加（如果有 add reducer）
+    }
+
+# 异步节点
+async def my_async_node(state: State) -> dict:
+    """异步节点函数（推荐）"""
+    result = await async_process(state["input"])
+    return {"output": result}
+```
+
+### 5.2 条件边（动态路由）
+
+```python
+from langgraph.graph import StateGraph, START, END
+
+def route_decision(state: State) -> str:
+    """根据状态决定下一个节点"""
+    if state["confidence"] > 0.8:
+        return "finalize"
+    elif state["confidence"] > 0.5:
+        return "retry"
+    else:
+        return "fail"
+
+builder = StateGraph(State)
+builder.add_node("process", process_node)
+builder.add_node("finalize", finalize_node)
+builder.add_node("retry", retry_node)
+builder.add_node("fail", fail_node)
+
+builder.add_edge(START, "process")
+# 条件边
+builder.add_conditional_edges(
+    "process",
+    route_decision,
+    {
+        "finalize": "finalize",
+        "retry": "retry",
+        "fail": "fail"
+    }
+)
+builder.add_edge("finalize", END)
+builder.add_edge("retry", "process")  # 重试循环
+builder.add_edge("fail", END)
+```
+
+### 5.3 Human-in-the-Loop（人机协作）
+
+```python
+from langgraph.checkpoint.memory import MemorySaver
+
+# 1. 定义需要人工介入的状态
+class ApprovalState(TypedDict):
+    plan: str
+    approved: bool
+
+def create_plan(state: ApprovalState) -> dict:
+    return {"plan": "执行计划..."}
+
+def human_approval(state: ApprovalState) -> dict:
+    # 节点执行到此处会暂停，等待人工输入
+    ...
+
+def execute(state: ApprovalState) -> dict:
+    if state["approved"]:
+        return {"result": "执行完成"}
+    return {"result": "已拒绝"}
+
+# 2. 编译时指定中断点
+builder = StateGraph(ApprovalState)
+builder.add_node("create_plan", create_plan)
+builder.add_node("human_approval", human_approval)
+builder.add_node("execute", execute)
+
+builder.add_edge(START, "create_plan")
+builder.add_edge("create_plan", "human_approval")
+builder.add_edge("human_approval", "execute")
+builder.add_edge(execute, END)
+
+checkpointer = MemorySaver()
+graph = builder.compile(
+    checkpointer=checkpointer,
+    interrupt_before=["human_approval"]  # 在人工审核前暂停
+)
+
+# 3. 执行和恢复
+config = {"configurable": {"thread_id": "1"}}
+result = graph.invoke({"approved": False}, config)
+# -> 在 human_approval 前暂停
+
+# 人工审核后继续
+graph.update_state(config, {"approved": True})
+result = graph.invoke(None, config)  # 继续执行
+```
+
+---
+
+## 6. 工具开发
+
+### 6.1 工具定义规范
+
+```python
+from langchain_core.tools import tool
+from typing import Literal
+
+# 1. 基本工具
+@tool
+def multiply(a: int, b: int) -> int:
+    """Multiply two numbers together."""
+    return a * b
+
+# 2. 带类型提示的工具
+@tool
+def search_database(
+    query: str,
+    limit: int = 10
+) -> list[dict]:
+    """Search the database for matching records.
+
+    Args:
+        query: The search query string
+        limit: Maximum number of results to return
+
+    Returns:
+        List of matching records
+    """
+    return db.search(query)[:limit]
+
+# 3. 枚举类型参数
+@tool
+def schedule_meeting(
+    title: str,
+    duration: Literal[30, 60, 90] = 60,
+    priority: Literal["low", "medium", "high"] = "medium"
+) -> dict:
+    """Schedule a meeting with specified parameters."""
+    return calendar.create(title, duration, priority)
+
+# 4. 结构化输出
+from pydantic import BaseModel
+
+class WeatherReport(BaseModel):
+    location: str
+    temperature: float
+    condition: str
+    humidity: float
+
+@tool
+def get_weather(location: str) -> WeatherReport:
+    """Get current weather for a location."""
+    data = weather_api.get(location)
+    return WeatherReport(**data)
+```
+
+### 6.2 工具集成到 Agent
+
+**LangChain 1.0 推荐方式**：
+
+```python
+from langchain.agents import create_agent
+
+# 创建 Agent（LangChain 1.0 标准 API）
+agent = create_agent(
+    model=llm,
+    tools=[multiply, search_database, get_weather],
+    state_schema=AgentState,
+    checkpointer=memory,
+    middleware=middleware  # 可选：添加中间件
+)
+```
+
+**注意**：`create_react_agent` (来自 `langgraph.prebuilt`) 在 LangGraph 1.0 中已废弃，请使用 `create_agent` (来自 `langchain.agents`)。
+
+### 6.3 工具最佳实践
+
+| 实践 | 说明 | 示例 |
+|------|------|------|
+| **清晰的文档字符串** | LLM 用它来决定何时调用工具 | `"""Search the web for information."""` |
+| **类型提示** | 帮助 LLM 理解参数类型 | `query: str` |
+| **默认值** | 为可选参数提供合理默认 | `limit: int = 10` |
+| **错误处理** | 返回友好的错误消息而非抛出异常 | `return {"error": "..."}` |
+| **超时控制** | 避免工具调用无限等待 | `timeout=30` |
+
+---
+
+## 7. 中间件开发
+
+### 7.1 中间件概述
+
+LangChain Agent 中间件（Middleware）是一种轻量级的钩子机制，允许在 Agent 执行的不同阶段插入自定义逻辑。与工具不同，中间件不直接响应 LLM 的调用请求，而是拦截和处理模型调用过程。
+
+**中间件 vs 工具**：
+
+| 特性 | 中间件（Middleware） | 工具（Tool） |
+|------|---------------------|--------------|
+| 触发方式 | 自动拦截模型调用 | LLM 主动调用 |
+| 执行时机 | 模型调用前后/工具调用前后 | LLM 决定调用时 |
+| 返回值 | 可修改状态/请求 | 返回执行结果 |
+| 典型用途 | 日志、限流、认证、注入上下文 | 数据查询、API 调用、计算 |
+
+### 7.2 中间件类型
+
+LangChain 提供两种中间件实现方式：
+
+#### 方式一：函数式中间件（推荐）
+
+使用装饰器定义中间件函数：
+
+```python
+from langchain.agents.middleware import AgentState, before_model, after_model
+from langgraph.runtime import Runtime
+from typing import Any
+
+@before_model
+def log_before_model(state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
+    """在每次模型调用前执行"""
+    print(f"Calling LLM with {len(state['messages'])} messages")
+    return None  # 不修改状态
+
+@after_model
+def log_after_model(state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
+    """在每次模型响应后执行"""
+    last_msg = state["messages"][-1]
+    print(f"LLM replied: {last_msg.content[:100]}...")
+    return None
+```
+
+#### 方式二：类式中间件（高级）
+
+继承 `AgentMiddleware` 基类实现更复杂的控制：
+
+```python
+from langchain.agents.middleware import AgentMiddleware
+
+class LoggingMiddleware(AgentMiddleware):
+    """日志中间件：记录模型和工具调用"""
+
+    def before_model(self, state: AgentState, runtime: Runtime):
+        print(f"[LOG] Before model call ({len(state['messages'])} messages)")
+        return None
+
+    def after_model(self, state: AgentState, runtime: Runtime):
+        last = state["messages"][-1]
+        print(f"[LOG] Model replied: {last.content[:60]}...")
+        return None
+
+    def wrap_tool_call(self, request, handler):
+        """包装工具调用"""
+        print(f"[LOG] Invoking tool {request['tool_name']}")
+        result = handler(request)
+        print(f"[LOG] Tool {request['tool_name']} finished")
+        return result
+```
+
+### 7.3 中间件钩子
+
+| 钩子 | 触发时机 | 执行频率 | 用途 |
+|------|----------|----------|------|
+| `@before_model` | 模型调用前 | 每次调用 | 日志、限流、上下文注入 |
+| `@after_model` | 模型响应后 | 每次调用 | 响应处理、状态更新 |
+| `@before_agent` | Agent 开始前 | 一次 | 初始化、认证 |
+| `@after_agent` | Agent 完成后 | 一次 | 清理、结果后处理 |
+| `wrap_model_call` | 包装模型调用 | 每次调用 | 请求/响应修改 |
+| `wrap_tool_call` | 包装工具调用 | 每次调用 | 工具执行监控 |
+
+### 7.4 集成中间件到 Agent
+
+```python
+from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
+
+# 定义中间件列表
+middleware = [
+    log_before_model,
+    log_after_model,
+    LoggingMiddleware(),  # 类式中间件
+]
+
+# 创建 Agent 时传入中间件
+agent = create_agent(
+    model=ChatOpenAI(model="gpt-4o"),
+    tools=[search, calculator],
+    middleware=middleware,  # 添加中间件
+    state_schema=AgentState,
+    checkpointer=MemorySaver(),
+)
+```
+
+### 7.5 自定义状态中间件
+
+中间件可以扩展 Agent 状态来添加自定义字段：
+
+```python
+from typing_extensions import NotRequired
+
+class CustomAgentState(AgentState):
+    """扩展状态，添加自定义字段"""
+    model_call_count: NotRequired[int]  # 模型调用计数
+    user_id: NotRequired[str]           # 用户ID
+    cost_tracking: NotRequired[dict]    # 成本跟踪
+
+@before_model(state_schema=CustomAgentState)
+def check_call_limit(state: CustomAgentState, runtime: Runtime) -> dict | None:
+    """限制模型调用次数"""
+    count = state.get("model_call_count", 0)
+    if count > 10:
+        # 跳转到结束节点
+        return {"jump_to": "end"}
+    return None
+
+@after_model(state_schema=CustomAgentState)
+def increment_counter(state: CustomAgentState, runtime: Runtime) -> dict:
+    """增加调用计数"""
+    return {"model_call_count": state.get("model_call_count", 0) + 1}
+```
+
+### 7.6 中间件使用场景
+
+#### 场景一：日志和监控
+
+```python
+import logging
+import time
+
+logger = logging.getLogger(__name__)
+
+@before_model
+def log_request(state: AgentState, runtime: Runtime) -> dict | None:
+    """记录请求信息"""
+    logger.info(f"[Agent] Request started")
+    state["_start_time"] = time.time()
+    return None
+
+@after_model
+def log_response(state: AgentState, runtime: Runtime) -> dict | None:
+    """记录响应信息和耗时"""
+    duration = time.time() - state.get("_start_time", time.time())
+    logger.info(f"[Agent] Request completed in {duration:.2f}s")
+    return None
+```
+
+#### 场景二：上下文注入
+
+```python
+@before_model
+def inject_system_context(state: AgentState, runtime: Runtime) -> dict | None:
+    """从数据库注入用户历史"""
+    user_id = runtime.context.get("user_id")
+    if user_id:
+        history = load_user_history(user_id)
+        # 将历史消息添加到当前消息前
+        return {"messages": history + state["messages"]}
+    return None
+```
+
+#### 场景三：调用限流
+
+```python
+from datetime import datetime, timedelta
+
+@before_model
+def rate_limit(state: CustomAgentState, runtime: Runtime) -> dict | None:
+    """限制每个用户的调用频率"""
+    user_id = state.get("user_id")
+    last_call = state.get("_last_call_time", {})
+
+    if user_id in last_call:
+        elapsed = datetime.now() - last_call[user_id]
+        if elapsed < timedelta(seconds=1):
+            raise Exception("Rate limit exceeded")
+
+    return {"_last_call_time": {**last_call, user_id: datetime.now()}}
+```
+
+#### 场景四：成本跟踪
+
+```python
+@after_model(state_schema=CustomAgentState)
+def track_cost(state: CustomAgentState, runtime: Runtime) -> dict | None:
+    """跟踪 API 调用成本"""
+    # 假设每次调用成本为 $0.001
+    cost = state.get("total_cost", 0) + 0.001
+    return {"total_cost": cost}
+```
+
+### 7.7 中间件最佳实践
+
+| 实践 | 说明 |
+|------|------|
+| **返回 None** | 不修改状态时返回 `None` |
+| **返回 dict** | 返回需要更新的状态字段 |
+| **保持幂等** | 中间件应该是幂等的，多次调用结果一致 |
+| **避免副作用** | 不要在中间件中修改外部状态 |
+| **错误处理** | 捕获中间件中的异常，避免影响主流程 |
+| **性能考虑** | 中间件会在每次调用时执行，保持轻量 |
+
+### 7.8 脚手架中的中间件
+
+项目脚手架已内置中间件模块：
+
+```
+src/
+└── middleware/
+    ├── __init__.py              # 导出 DEFAULT_MIDDLEWARE
+    ├── logging_middleware.py    # 日志中间件
+    └── state_middleware.py      # 状态管理中间件示例
+```
+
+**使用方式**：
+
+1. 在 `src/middleware/` 中创建自定义中间件
+2. 在 `src/middleware/__init__.py` 中导出
+3. 在 `src/agents/agent.py` 中添加到 `DEFAULT_MIDDLEWARE` 列表
+
+**参考文档**：
+- [LangChain Middleware 官方文档](https://docs.langchain.com/oss/python/langchain/middleware/overview)
+- [自定义中间件指南](https://docs.langchain.com/oss/python/langchain/middleware/custom)
+
+---
+
+## 8. 流式输出
+
+### 8.1 流式模式
+
+LangGraph 1.0 支持多种流式模式：
+
+```python
+# values: 完整状态更新
+for chunk in graph.stream(input, stream_mode="values"):
+    print(chunk)
+
+# updates: 节点输出
+for chunk in graph.stream(input, stream_mode="updates"):
+    print(chunk)  # {"node_a": {"output": "..."}}
+
+# messages: 消息流（适合对话）
+async for msg in graph.astream(input, stream_mode="messages"):
+    print(msg.content)
+
+# custom: 自定义事件
+async for event in graph.astream(input, stream_mode="custom"):
+    print(event)  # 用户定义的输出
+
+# debug: 调试信息
+async for debug in graph.astream(input, stream_mode="debug"):
+    print(debug)
+```
+
+### 8.2 SSE 流式响应（FastAPI）
+
+```python
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
+
+app = FastAPI()
+
+@app.post("/stream")
+async def stream_handler(request: Request):
+    payload = await request.json()
+    session_id = payload.get("session_id", "default")
+    config = {"configurable": {"thread_id": session_id}}
+
+    async def event_stream():
+        try:
+            async for chunk in graph.astream(payload["input"], config=config):
+                # SSE 格式
+                yield f"event: message\ndata: {json.dumps(chunk)}\n\n"
+        except Exception as e:
+            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream"
+    )
+```
+
+### 8.3 异步流式桥接（关键模式）
+
+当 LangGraph 的同步流需要转换为 FastAPI 的异步流时：
+
+```python
+import asyncio
+import threading
+import contextvars
+
+async def async_stream_wrapper(sync_generator):
+    """将同步生成器包装为异步"""
+    loop = asyncio.get_running_loop()
+    queue = asyncio.Queue()
+
+    def producer():
+        for item in sync_generator:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    # 在后台线程运行同步生成器
+    threading.Thread(target=producer, daemon=True).start()
+
+    while True:
+        item = await queue.get()
+        if item is None:
+            break
+        yield item
+```
+
+---
+
+## 9. 错误处理与重试
+
+### 9.1 节点级错误处理
+
+```python
+def safe_node(state: State) -> dict:
+    try:
+        result = risky_operation(state["input"])
+        return {"output": result}
+    except SpecificError as e:
+        # 可恢复错误：返回特殊状态
+        return {
+            "output": None,
+            "error": str(e),
+            "retry_count": state.get("retry_count", 0) + 1
+        }
+    except Exception as e:
+        # 不可恢复错误：抛出
+        raise
+```
+
+### 9.2 全局错误分类
+
+```python
+class ErrorClassifier:
+    """错误分类器"""
+
+    def classify(self, error: Exception, context: dict) -> ErrorInfo:
+        if isinstance(error, TimeoutError):
+            return ErrorInfo(code="TIMEOUT", category=ErrorCategory.TIMEOUT)
+        elif isinstance(error, ValidationError):
+            return ErrorInfo(code="INVALID_INPUT", category=ErrorCategory.USER_ERROR)
+        elif isinstance(error, APIError):
+            return ErrorInfo(code="API_ERROR", category=ErrorCategory.EXTERNAL)
+        else:
+            return ErrorInfo(code="UNKNOWN", category=ErrorCategory.SYSTEM)
+
+# 使用
+try:
+    result = await graph.ainvoke(input, config=config)
+except Exception as e:
+    error_info = classifier.classify(e, {"node": "agent"})
+    logger.error(f"[{error_info.code}] {error_info.message}")
+    return {"error": error_info.dict()}
+```
+
+### 9.3 重试策略
+
+```python
+from tenacity import retry, stop_after_attempt, wait_exponential
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=10)
+)
+async def call_llm_with_retry(messages: list) -> str:
+    """带重试的 LLM 调用"""
+    return await llm.ainvoke(messages)
+```
+
+---
+
+## 10. 附录：LangGraph 1.0 变更
+
+### 10.1 废弃的 API
+
+| 旧 API (v0.x) | 新 API (v1.0) | 说明 |
+|---------------|---------------|------|
+| `create_react_agent()` (langgraph) | `create_agent()` (langchain) | 功能移至 LangChain |
+| `from langgraph.prebuilt import *` | `from langchain.agents import *` | 导入路径变更 |
+
+### 10.2 新增功能
+
+1. **稳定的核心 API**：State、节点、边、执行模型保持不变
+2. **改进的类型安全**：更好的 TypeScript 和 Python 类型支持
+3. **与 LangChain 1.0 无缝集成**：`create_agent` 运行在 LangGraph 上
+4. **中断类型安全**：支持类型化的人机交互
+
+### 10.3 升级命令
+
+```bash
+# Python
+pip install -U "langgraph>=1.0" "langchain>=1.0"
+
+# Node.js
+npm install @langchain/langgraph@latest @langchain/core@latest
+```
+
+---
+
+## 参考资料
+
+- [LangGraph 1.0 官方文档](https://langchain-ai.github.io/langgraph/)
+- [LangChain 1.0 官方文档](https://docs.langchain.com/)
+- [项目源码分析](./CLAUDE.md)
+
+---
+
+**文档版本**: v1.0
+**最后更新**: 2025-01-30
+**适用版本**: LangGraph >= 1.0, LangChain >= 1.0

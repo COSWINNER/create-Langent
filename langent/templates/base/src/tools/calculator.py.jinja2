@@ -1,0 +1,68 @@
+"""
+计算器工具
+
+提供基本的数学计算功能。
+"""
+
+import operator
+from typing import Union
+
+
+# 支持的操作
+OPERATIONS = {
+    "+": operator.add,
+    "-": operator.sub,
+    "*": operator.mul,
+    "/": operator.truediv,
+    "**": operator.pow,
+    "%": operator.mod,
+}
+
+
+def calculate(a: Union[int, float], op: str, b: Union[int, float]) -> Union[int, float]:
+    """
+    执行数学计算
+
+    Args:
+        a: 第一个数
+        op: 操作符 (+, -, *, /, **, %)
+        b: 第二个数
+
+    Returns:
+        计算结果
+
+    Raises:
+        ValueError: 不支持的操作符
+        ZeroDivisionError: 除零错误
+    """
+    if op not in OPERATIONS:
+        raise ValueError(f"不支持的操作符: {op}. 支持: {list(OPERATIONS.keys())}")
+
+    return OPERATIONS[op](a, b)
+
+
+def evaluate(expression: str) -> Union[int, float]:
+    """
+    安全地计算数学表达式
+
+    Args:
+        expression: 数学表达式，如 "2 + 3 * 4"
+
+    Returns:
+        计算结果
+
+    Raises:
+        ValueError: 表达式无效
+    """
+    # 使用 eval 进行计算，限制可用函数
+    allowed_names = {
+        "abs": abs,
+        "min": min,
+        "max": max,
+        "round": round,
+        "pow": pow,
+    }
+    try:
+        return eval(expression, {"__builtins__": {}}, allowed_names)
+    except Exception as e:
+        raise ValueError(f"表达式计算失败: {e}")

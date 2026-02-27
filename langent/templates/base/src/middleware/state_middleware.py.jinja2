@@ -1,0 +1,51 @@
+"""
+状态管理中间件示例
+
+展示如何在中间件中使用自定义状态来跟踪 Agent 执行。
+"""
+
+import logging
+from typing import Any
+from typing_extensions import NotRequired
+
+from langchain.agents.middleware import AgentState, before_model, after_model
+from langgraph.runtime import Runtime
+
+logger = logging.getLogger(__name__)
+
+
+class CustomAgentState(AgentState):
+    """
+    自定义 Agent 状态
+
+    扩展默认 AgentState，添加自定义字段用于跟踪执行状态。
+    """
+    model_call_count: NotRequired[int]  # 模型调用次数
+    total_tokens_used: NotRequired[int]  # 累计使用的 tokens
+
+
+@before_model(state_schema=CustomAgentState)
+def track_call_start(state: CustomAgentState, runtime: Runtime) -> dict[str, Any] | None:
+    """
+    跟踪模型调用开始
+
+    在每次模型调用前增加计数器。
+    """
+    count = state.get("model_call_count", 0)
+    logger.info(f"[Middleware] 模型调用计数: {count + 1}")
+    return None  # 只记录，不修改状态
+
+
+@after_model(state_schema=CustomAgentState)
+def track_call_end(state: CustomAgentState, runtime: Runtime) -> dict[str, Any] | None:
+    """
+    跟踪模型调用结束
+
+    在每次模型调用后更新状态。
+    """
+    count = state.get("model_call_count", 0)
+    logger.info(f"[Middleware] 模型调用完成，累计: {count + 1} 次")
+    return {"model_call_count": count + 1}
+
+
+__all__ = ["CustomAgentState", "track_call_start", "track_call_end"]

@@ -1,0 +1,35 @@
+"""
+Agents module for {{ PROJECT_NAME }}.
+
+This module provides the agent functionality for the application.
+支持多Agent动态路由系统。
+"""
+
+# 基类和注册表
+from src.agents.base import BaseAgent
+from src.agents.registry import AgentRegistry, get_registry, reset_registry
+
+# 构建工具
+from src.agents.agent_builder import AgentBuilder
+
+# 具体Agent实现
+from src.agents.default_agent import DefaultAgent
+from src.agents.vl_agent import VLAgent
+
+# 保留原有的 build_agent 函数以向后兼容
+from src.agents.agent import build_agent
+
+__all__ = [
+    # 基类和注册表
+    "BaseAgent",
+    "AgentRegistry",
+    "get_registry",
+    "reset_registry",
+    # 构建工具
+    "AgentBuilder",
+    # 具体Agent实现
+    "DefaultAgent",
+    "VLAgent",
+    # 向后兼容
+    "build_agent",
+]

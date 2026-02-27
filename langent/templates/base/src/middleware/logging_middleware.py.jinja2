@@ -1,0 +1,98 @@
+"""
+日志中间件
+
+在模型调用前后记录日志，用于调试和监控 Agent 执行过程。
+"""
+
+import logging
+from typing import Any
+
+from langchain.agents.middleware import AgentState, before_model, after_model
+from langchain_core.messages import HumanMessage, AIMessage
+from langgraph.runtime import Runtime
+
+logger = logging.getLogger(__name__)
+
+
+@before_model
+def log_before_model(state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
+    """
+    在模型调用前记录日志
+
+    记录消息数量、用户消息内容等信息，帮助调试 Agent 执行过程。
+
+    Args:
+        state: Agent 当前状态
+        runtime: LangGraph 运行时
+
+    Returns:
+        None - 只记录日志，不修改状态
+    """
+    logger.info("-" * 40)
+    logger.info("[Agent] 准备调用 LLM")
+
+    messages = state.get("messages", [])
+    logger.info(f"[Agent] 消息数量: {len(messages)}")
+
+    for i, msg in enumerate(messages):
+        if isinstance(msg, HumanMessage):
+            content = msg.content
+            if isinstance(content, str):
+                logger.info(f"  用户消息 [{i}]: {content[:100]}...")
+            else:
+                # 处理多模态内容
+                logger.info(f"  用户消息 [{i}]: <多模态内容, {len(content)} 个块>")
+        elif isinstance(msg, AIMessage):
+            content = msg.content
+            if isinstance(content, str):
+                logger.info(f"  AI 消息 [{i}]: {content[:100] if content else '(无内容)'}...")
+            else:
+                logger.info(f"  AI 消息 [{i}]: <多模态内容, {len(content)} 个块>")
+
+            # 检查工具调用
+            if hasattr(msg, 'tool_calls') and msg.tool_calls:
+                logger.info(f"    工具调用数量: {len(msg.tool_calls)}")
+                for tc in msg.tool_calls:
+                    logger.info(f"      - 工具名: {tc.get('name')}, 参数: {tc.get('args')}")
+
+    return None
+
+
+@after_model
+def log_after_model(state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
+    """
+    在模型调用后记录日志
+
+    记录 LLM 响应内容和工具调用决策，帮助分析模型行为。
+
+    Args:
+        state: Agent 当前状态
+        runtime: LangGraph 运行时
+
+    Returns:
+        None - 只记录日志，不修改状态
+    """
+    messages = state.get("messages", [])
+    if messages:
+        last_message = messages[-1]
+        if isinstance(last_message, AIMessage):
+            content = last_message.content
+            if isinstance(content, str):
+                logger.info(f"[Agent] LLM 响应: {content[:200] if content else '(无内容)'}...")
+            else:
+                logger.info(f"[Agent] LLM 响应: <多模态内容>")
+
+            # 检查工具调用
+            if hasattr(last_message, 'tool_calls') and last_message.tool_calls:
+                logger.info(f"✓ LLM 决定调用工具，数量: {len(last_message.tool_calls)}")
+                for tc in last_message.tool_calls:
+                    logger.info(f"  - 工具名: {tc.get('name')}, 参数: {tc.get('args')}")
+            else:
+                logger.debug("⚠ tool_calls 为空列表，模型决定不调用工具")
+        else:
+            logger.debug(f"[Agent] 最后一条消息类型: {type(last_message).__name__}")
+
+    return None
+
+
+__all__ = ["log_before_model", "log_after_model"]

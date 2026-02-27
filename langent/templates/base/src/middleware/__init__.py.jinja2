@@ -1,0 +1,19 @@
+"""
+Agent 中间件模块
+
+提供 LangChain Agent 的中间件函数，用于在模型调用前后执行自定义逻辑。
+"""
+
+from .logging_middleware import log_before_model, log_after_model
+
+# 默认中间件列表
+DEFAULT_MIDDLEWARE = [
+    log_before_model,
+    log_after_model,
+]
+
+__all__ = [
+    "log_before_model",
+    "log_after_model",
+    "DEFAULT_MIDDLEWARE",
+]

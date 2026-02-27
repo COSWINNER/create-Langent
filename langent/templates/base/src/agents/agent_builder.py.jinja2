@@ -1,0 +1,192 @@
+"""
+Agent构建工具类
+
+提供通用的Agent构建逻辑，供各Agent实现复用。
+"""
+
+import os
+from typing import Annotated, Optional, List, Any
+
+from langchain.agents import create_agent
+from langchain_core.tools import BaseTool
+from langgraph.graph import MessagesState
+from langgraph.graph.message import add_messages
+from langchain_core.messages import AnyMessage
+
+from src.core.context import Context
+from src.core.config import get_config
+from src.llm.factory import LLMFactory
+from src.storage.memory.memory_saver import get_memory_saver
+
+
+# 默认消息窗口大小（将被配置文件中的值覆盖）
+DEFAULT_MAX_MESSAGES = 40
+
+
+def _format_tools_for_prompt(tools: list) -> str:
+    """
+    将工具列表格式化为系统提示词可用的文本。
+
+    Args:
+        tools: LangChain 工具对象列表
+
+    Returns:
+        格式化的工具信息文本
+    """
+    if not tools:
+        return ""
+
+    tool_descriptions = []
+
+    for tool_obj in tools:
+        # 提取工具基本信息
+        name = tool_obj.name
+        description = tool_obj.description or "无描述"
+
+        # 提取参数信息
+        args_info = []
+        if tool_obj.args_schema:
+            schema = tool_obj.args_schema.schema()
+            properties = schema.get("properties", {})
+            required = schema.get("required", [])
+
+            for param_name, param_info in properties.items():
+                param_type = param_info.get("type", "unknown")
+                param_desc = param_info.get("description", "")
+                is_required = "必填" if param_name in required else "可选"
+                default_val = param_info.get("default", None)
+
+                param_str = f"  - {param_name} ({param_type}, {is_required}"
+                if default_val is not None:
+                    param_str += f", 默认: {default_val}"
+                param_str += ")"
+                if param_desc:
+                    param_str += f": {param_desc}"
+                args_info.append(param_str)
+
+        # 组装工具描述
+        tool_text = f"\n## {name}"
+        if description:
+            tool_text += f"\n{description}"
+        if args_info:
+            tool_text += "\n\n参数:\n" + "\n".join(args_info)
+
+        tool_descriptions.append(tool_text)
+
+    return "\n".join(tool_descriptions)
+
+
+def _build_system_prompt_with_tools(base_prompt: str, tools: list) -> str:
+    """
+    构建包含工具信息的系统提示词。
+
+    Args:
+        base_prompt: 基础系统提示词（来自配置文件）
+        tools: 可用工具列表
+
+    Returns:
+        完整的系统提示词
+    """
+    if not tools:
+        # 无工具时返回基础提示词
+        return base_prompt
+
+    tools_info = _format_tools_for_prompt(tools)
+
+    # 组装完整提示词
+    full_prompt = f"""{base_prompt}
+
+## 可用工具
+
+你可以使用以下工具来帮助完成任务：
+
+{tools_info}
+
+## 工具使用说明
+
+1. 当用户请求需要使用工具时，选择合适的工具并调用
+2. 确保参数符合工具要求，必填参数不能省略
+3. 仔细阅读工具的说明，理解其功能和使用方式
+4. 使用工具后，根据返回结果给用户有用的回答
+"""
+
+    return full_prompt
+
+
+def _windowed_messages(max_messages: int):
+    """创建滑动窗口函数: 只保留最近 max_messages 条消息"""
+    def _reduce_messages(old, new):
+        return add_messages(old, new)[-max_messages:]  # type: ignore
+    return _reduce_messages
+
+
+class AgentBuilder:
+    """
+    Agent构建器
+
+    提供通用的Agent构建逻辑，供各Agent实现复用。
+    """
+
+    def __init__(
+        self,
+        agent_name: str,
+        tools: List[BaseTool],
+        middleware: List[Any],
+        workspace_path: Optional[str] = None
+    ):
+        """
+        初始化Agent构建器
+
+        Args:
+            agent_name: Agent名称
+            tools: 工具列表
+            middleware: 中间件列表
+            workspace_path: 工作区路径，默认为当前目录
+        """
+        self.agent_name = agent_name
+        self.tools = tools
+        self.middleware = middleware
+        self.workspace_path = workspace_path or os.getenv("WORKSPACE_PATH", os.getcwd())
+
+    def build(self, ctx: Optional[Context] = None):
+        """
+        构建Agent实例
+
+        Args:
+            ctx: 可选的执行上下文
+
+        Returns:
+            编译后的Agent图实例
+        """
+        # 加载配置
+        cfg = get_config(self.workspace_path)
+        llm_config_data = cfg.get_llm_config(self.agent_name)
+
+        # 提取 agent 配置
+        agent_config = llm_config_data.get("agent", {})
+        base_system_prompt = agent_config.get("system_prompt", "你是一个友好的AI助手。")
+
+        # 获取消息窗口大小配置
+        max_messages = agent_config.get("max_messages", DEFAULT_MAX_MESSAGES)
+
+        # 动态创建 AgentState 类（根据配置的 max_messages）
+        class AgentState(MessagesState):
+            messages: Annotated[list[AnyMessage], _windowed_messages(max_messages)]
+
+        # 使用 LLMFactory 创建 LLM
+        llm = LLMFactory.create_for_agent(
+            agent_name=self.agent_name,
+            config_path=self.workspace_path,
+        )
+
+        # 动态生成包含工具信息的系统提示词
+        system_prompt = _build_system_prompt_with_tools(base_system_prompt, self.tools)
+
+        return create_agent(
+            model=llm,
+            system_prompt=system_prompt,
+            tools=self.tools,
+            middleware=self.middleware,
+            checkpointer=get_memory_saver(),
+            state_schema=AgentState,
+        )

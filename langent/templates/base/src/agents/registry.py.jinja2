@@ -1,0 +1,288 @@
+"""
+Agent注册表模块
+
+提供Agent的自动发现、加载和路由功能。
+"""
+
+import os
+import sys
+import importlib
+import inspect
+import logging
+from pathlib import Path
+from typing import Dict, Type, Optional, List, Any
+
+from src.agents.base import BaseAgent
+
+logger = logging.getLogger(__name__)
+
+
+class AgentRegistry:
+    """
+    Agent注册表
+
+    职责：
+    - 自动扫描 src/agents/ 目录下的所有Agent类
+    - 根据 agent_name 建立映射
+    - 缓存Agent实例
+    - 提供路由功能
+    """
+
+    def __init__(self):
+        # agent_name -> Agent类的映射
+        self._agent_classes: Dict[str, Type[BaseAgent]] = {}
+        # agent_name -> Agent实例的映射（缓存）
+        self._agent_instances: Dict[str, BaseAgent] = {}
+        # 是否已扫描
+        self._scanned = False
+
+    def scan_and_load(self, agents_dir: Optional[str] = None) -> None:
+        """
+        自动扫描并加载所有Agent类
+
+        扫描 src/agents/ 目录下所有以 _agent.py 结尾的文件，
+        导入并查找 BaseAgent 的子类。
+
+        Args:
+            agents_dir: Agent目录路径，默认为 src/agents/
+        """
+        if self._scanned:
+            logger.debug("Agent already scanned, skipping")
+            return
+
+        if agents_dir is None:
+            # 默认使用相对于当前文件的目录
+            agents_dir = os.path.join(os.path.dirname(__file__))
+
+        logger.info(f"Scanning for agents in: {agents_dir}")
+
+        agents_path = Path(agents_dir)
+        if not agents_path.exists():
+            logger.warning(f"Agents directory not found: {agents_dir}")
+            return
+
+        # 查找所有以 _agent.py 结尾的文件
+        agent_files = list(agents_path.glob("*_agent.py"))
+        logger.info(f"Found {len(agent_files)} agent file(s)")
+
+        for file_path in agent_files:
+            try:
+                self._load_agent_from_file(file_path)
+            except Exception as e:
+                logger.error(f"Failed to load agent from {file_path}: {e}")
+
+        self._scanned = True
+        logger.info(f"Loaded {len(self._agent_classes)} agent(s): {list(self._agent_classes.keys())}")
+
+    def _load_agent_from_file(self, file_path: Path) -> None:
+        """
+        从文件加载Agent类
+
+        Args:
+            file_path: Agent文件路径
+        """
+        module_name = file_path.stem  # 文件名（不含扩展名）
+        package_name = "src.agents"
+
+        try:
+            # 动态导入模块
+            spec = importlib.util.spec_from_file_location(
+                f"{package_name}.{module_name}",
+                file_path
+            )
+            if spec is None or spec.loader is None:
+                logger.warning(f"Could not load spec for {file_path}")
+                return
+
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[f"{package_name}.{module_name}"] = module
+            spec.loader.exec_module(module)
+
+            # 查找 BaseAgent 的子类
+            for name, obj in inspect.getmembers(module):
+                if (inspect.isclass(obj) and
+                    issubclass(obj, BaseAgent) and
+                    obj is not BaseAgent and
+                    not inspect.isabstract(obj)):
+
+                    # 实例化以获取 agent_name
+                    try:
+                        # 必须实例化才能获取 property 的值
+                        instance = obj()
+                        agent_name = instance.agent_name
+
+                        if agent_name:
+                            self._agent_classes[agent_name] = obj
+                            self._agent_instances[agent_name] = instance
+                            logger.info(f"Registered agent: {agent_name} from {file_path.name}")
+                        else:
+                            logger.warning(f"Agent class {name} has no agent_name")
+                    except Exception as e:
+                        logger.error(f"Failed to instantiate agent class {name}: {e}")
+
+        except Exception as e:
+            logger.error(f"Error loading module from {file_path}: {e}")
+
+    def register(self, agent_class: Type[BaseAgent]) -> None:
+        """
+        手动注册Agent类
+
+        Args:
+            agent_class: Agent类，必须继承自 BaseAgent
+        """
+        if not issubclass(agent_class, BaseAgent):
+            raise ValueError(f"Agent class must inherit from BaseAgent: {agent_class}")
+
+        try:
+            instance = agent_class()
+            agent_name = instance.agent_name
+            self._agent_classes[agent_name] = agent_class
+            logger.info(f"Manually registered agent: {agent_name}")
+        except Exception as e:
+            logger.error(f"Failed to register agent class {agent_class}: {e}")
+
+    def get_agent(self, agent_name: str, ctx: Optional[Any] = None) -> Optional[Any]:
+        """
+        获取指定Agent的编译后实例
+
+        Args:
+            agent_name: Agent名称
+            ctx: 可选的执行上下文
+
+        Returns:
+            Agent图实例，如果未找到则返回 None
+        """
+        # 确保已扫描
+        if not self._scanned:
+            self.scan_and_load()
+
+        # 检查缓存
+        if agent_name in self._agent_instances:
+            agent = self._agent_instances[agent_name]
+            if agent.is_enabled():
+                return agent.build(ctx)
+            else:
+                logger.warning(f"Agent {agent_name} is disabled")
+                return None
+
+        # 查找Agent类
+        if agent_name not in self._agent_classes:
+            logger.warning(f"Agent not found: {agent_name}")
+            return None
+
+        # 实例化并缓存
+        agent_class = self._agent_classes[agent_name]
+        try:
+            agent = agent_class()
+            self._agent_instances[agent_name] = agent
+
+            if not agent.is_enabled():
+                logger.warning(f"Agent {agent_name} is disabled")
+                return None
+
+            return agent.build(ctx)
+        except Exception as e:
+            logger.error(f"Failed to build agent {agent_name}: {e}")
+            return None
+
+    def get_agent_instance(self, agent_name: str) -> Optional[BaseAgent]:
+        """
+        获取指定Agent的实例（未编译）
+
+        Args:
+            agent_name: Agent名称
+
+        Returns:
+            Agent实例，如果未找到则返回 None
+        """
+        # 确保已扫描
+        if not self._scanned:
+            self.scan_and_load()
+
+        # 检查缓存
+        if agent_name in self._agent_instances:
+            return self._agent_instances[agent_name]
+
+        # 查找Agent类
+        if agent_name not in self._agent_classes:
+            return None
+
+        # 实例化并缓存
+        agent_class = self._agent_classes[agent_name]
+        try:
+            agent = agent_class()
+            self._agent_instances[agent_name] = agent
+            return agent
+        except Exception as e:
+            logger.error(f"Failed to instantiate agent {agent_name}: {e}")
+            return None
+
+    def list_agents(self) -> List[Dict[str, Any]]:
+        """
+        列出所有可用Agent
+
+        Returns:
+            List[Dict]: Agent信息列表，每个包含 name、description、enabled
+        """
+        # 确保已扫描
+        if not self._scanned:
+            self.scan_and_load()
+
+        agents = []
+        for agent_name, agent_class in self._agent_classes.items():
+            try:
+                # 获取或创建实例
+                if agent_name in self._agent_instances:
+                    agent = self._agent_instances[agent_name]
+                else:
+                    agent = agent_class()
+                    self._agent_instances[agent_name] = agent
+
+                agents.append({
+                    "name": agent_name,
+                    "description": agent.description,
+                    "enabled": agent.is_enabled(),
+                })
+            except Exception as e:
+                logger.error(f"Failed to get info for agent {agent_name}: {e}")
+
+        return agents
+
+    def has_agent(self, agent_name: str) -> bool:
+        """
+        检查是否存在指定Agent
+
+        Args:
+            agent_name: Agent名称
+
+        Returns:
+            bool: 是否存在
+        """
+        if not self._scanned:
+            self.scan_and_load()
+        return agent_name in self._agent_classes
+
+
+# 全局注册表实例
+_registry: Optional[AgentRegistry] = None
+
+
+def get_registry() -> AgentRegistry:
+    """
+    获取全局Agent注册表实例
+
+    Returns:
+        AgentRegistry: 全局注册表实例
+    """
+    global _registry
+    if _registry is None:
+        _registry = AgentRegistry()
+    return _registry
+
+
+def reset_registry() -> None:
+    """
+    重置全局注册表（主要用于测试）
+    """
+    global _registry
+    _registry = None

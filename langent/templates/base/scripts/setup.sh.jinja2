@@ -1,0 +1,26 @@
+#!/bin/bash
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK_DIR="${WORKSPACE_PATH:-$(dirname "$SCRIPT_DIR")}"
+
+cd "$WORK_DIR"
+
+# 初始化目录
+if [ "$PROJECT_ENV" = "DEV" ]; then
+  if [ ! -d "${WORKSPACE_PATH}/assets" ]; then
+    mkdir -p "${WORKSPACE_PATH}/assets"
+  fi
+fi
+
+# 使用 uv 安装依赖
+echo "Installing dependencies with uv..."
+uv sync
+
+echo "Setup completed successfully!"
+echo ""
+echo "Next steps:"
+echo "  1. Configure environment variables in .env file"
+echo "  2. Configure LLM settings in config/llm/agents/default.json"
+echo "  3. Run with: uv run python src/main.py -m flow"

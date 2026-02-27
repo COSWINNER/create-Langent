@@ -1,0 +1,152 @@
+"""
+视觉理解Agent实现
+
+提供多模态视觉理解功能，支持图像、文件、音频、视频的输入。
+使用支持视觉的多模态大模型（如 GPT-4o、Qwen-VL 等）。
+"""
+
+from typing import List, Any, Optional
+
+from langchain_core.tools import BaseTool
+
+from src.agents.base import BaseAgent
+from src.agents.agent_builder import AgentBuilder
+from src.tools import DEFAULT_TOOLS
+from src.middleware import DEFAULT_MIDDLEWARE
+
+
+class VLAgent(BaseAgent):
+    """
+    视觉理解Agent
+
+    提供多模态视觉理解功能，支持图像、文件、音频、视频的输入。
+    硬编码 agent_name="vl_agent"，与 vl_agent.json 配置匹配。
+
+    特点：
+    - 使用支持视觉的多模态大模型
+    - 支持多种输入格式：URL 和 base64
+    - 支持多种内容类型：图片、文件、音频、视频
+    - 支持图文混合对话
+
+    使用示例：
+
+    图片输入（URL）:
+        {
+            "type": "query",
+            "content": {
+                "query": {
+                    "prompt": [
+                        {"type": "text", "content": {"text": "描述这张图片"}},
+                        {"type": "image", "content": {"url": "https://example.com/image.jpg"}}
+                    ]
+                }
+            }
+        }
+
+    图片输入（base64）:
+        {
+            "content": {
+                "query": {
+                    "prompt": [
+                        {"type": "text", "content": {"text": "分析这张图片"}},
+                        {"type": "image", "content": {"base64": "...", "mime_type": "image/jpeg"}}
+                    ]
+                }
+            }
+        }
+
+    文件输入（PDF等）:
+        {
+            "content": {
+                "query": {
+                    "prompt": [
+                        {"type": "text", "content": {"text": "总结这个文档"}},
+                        {"type": "file", "content": {"url": "https://example.com/doc.pdf"}}
+                    ]
+                }
+            }
+        }
+
+    音频输入（base64）:
+        {
+            "content": {
+                "query": {
+                    "prompt": [
+                        {"type": "text", "content": {"text": "转录这段音频"}},
+                        {"type": "audio", "content": {"base64": "...", "mime_type": "audio/wav"}}
+                    ]
+                }
+            }
+        }
+
+    视频输入（base64）:
+        {
+            "content": {
+                "query": {
+                    "prompt": [
+                        {"type": "text", "content": {"text": "描述这个视频"}},
+                        {"type": "video", "content": {"base64": "...", "mime_type": "video/mp4"}}
+                    ]
+                }
+            }
+        }
+    """
+
+    @property
+    def agent_name(self) -> str:
+        """
+        Agent名称
+
+        Returns:
+            str: "vl_agent"，与配置文件 vl_agent.json 匹配
+        """
+        return "vl_agent"
+
+    @property
+    def description(self) -> str:
+        """
+        Agent描述
+
+        Returns:
+            str: 描述信息
+        """
+        return "多模态视觉理解助手，支持图像、文件、音频、视频"
+
+    def get_tools(self) -> List[BaseTool]:
+        """
+        返回该Agent使用的工具列表
+
+        视觉Agent使用多模态模型的内置视觉能力，
+        不需要额外的视觉分析工具。
+
+        Returns:
+            List[BaseTool]: 默认工具列表
+        """
+        # 使用默认工具，视觉能力由模型本身提供
+        return DEFAULT_TOOLS
+
+    def get_middleware(self) -> List[Any]:
+        """
+        返回该Agent使用的中间件列表
+
+        Returns:
+            List[Any]: 默认中间件列表
+        """
+        return DEFAULT_MIDDLEWARE
+
+    def build(self, ctx: Optional[Any] = None):
+        """
+        构建并返回编译后的Agent图实例
+
+        Args:
+            ctx: 可选的执行上下文
+
+        Returns:
+            编译后的Agent图实例
+        """
+        builder = AgentBuilder(
+            agent_name=self.agent_name,
+            tools=self.get_tools(),
+            middleware=self.get_middleware()
+        )
+        return builder.build(ctx)

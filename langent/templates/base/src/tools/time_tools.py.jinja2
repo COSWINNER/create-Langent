@@ -1,0 +1,77 @@
+"""
+时间工具
+
+提供获取当前时间、时区转换等功能。
+"""
+
+from datetime import datetime
+from typing import Literal
+
+from langchain_core.tools import tool
+
+# 常用时区列表
+COMMON_TIMEZONES = Literal[
+    "Asia/Shanghai",
+    "Asia/Tokyo",
+    "Asia/Hong_Kong",
+    "Asia/Singapore",
+    "Europe/London",
+    "Europe/Paris",
+    "America/New_York",
+    "America/Los_Angeles",
+    "America/Chicago",
+    "UTC",
+]
+
+@tool
+def get_current_time(timezone: str = "Asia/Shanghai") -> str:
+    """
+    获取指定时区的当前时间。
+
+    Args:
+        timezone: 时区名称，默认为 Asia/Shanghai。
+                 支持的常见时区包括：Asia/Shanghai, Asia/Tokyo,
+                 Europe/London, America/New_York, UTC 等。
+
+    Returns:
+        格式化的当前时间字符串，格式为：YYYY-MM-DD HH:MM:SS TZ
+
+    Examples:
+        >>> get_current_time("Asia/Shanghai")
+        '2024-01-15 14:30:25 CST'
+        >>> get_current_time("UTC")
+        '2024-01-15 06:30:25 UTC'
+    """
+    import pytz
+
+    try:
+        tz = pytz.timezone(timezone)
+        now = datetime.now(tz)
+        return now.strftime("%Y-%m-%d %H:%M:%S %Z")
+    except pytz.exceptions.UnknownTimeZoneError:
+        # 如果时区无效，返回 UTC 时间
+        utc_now = datetime.utcnow()
+        return f"{utc_now.strftime('%Y-%m-%d %H:%M:%S')} UTC (Unknown timezone: {timezone})"
+
+@tool
+def get_current_date(timezone: str = "Asia/Shanghai") -> str:
+    """
+    获取指定时区的当前日期。
+
+    Args:
+        timezone: 时区名称，默认 Asia/Shanghai
+
+    Returns:
+        当前日期字符串，格式为：YYYY-MM-DD
+    """
+    import pytz
+
+    try:
+        tz = pytz.timezone(timezone)
+        now = datetime.now(tz)
+        return now.strftime("%Y-%m-%d")
+    except pytz.exceptions.UnknownTimeZoneError:
+        utc_now = datetime.utcnow()
+        return utc_now.strftime("%Y-%m-%d")
+
+__all__ = ["get_current_time", "get_current_date"]

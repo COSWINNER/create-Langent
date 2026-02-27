@@ -1,0 +1,8 @@
+{
+  "project_name": "My Agent",
+  "project_slug": "my_agent",
+  "project_desc": "A simple AI agent",
+  "author": "",
+  "email": "",
+  "http_port": 8998
+}

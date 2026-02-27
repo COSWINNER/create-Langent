@@ -1,0 +1,55 @@
+{% if enable_docker %}
+# 使用多阶段构建，减少最终镜像大小
+# 阶段 1: 构建依赖
+FROM ghcr.io/astral-sh/uv:python{{python_version}}-bookworm-slim AS builder
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+
+# 复制依赖定义文件
+COPY pyproject.toml uv.lock ./
+
+# 安装依赖到虚拟环境
+RUN uv sync --frozen --no-install-project --no-dev
+
+# 复制 uv 管理的 Python 到最终镜像可访问的位置
+# uv 会下载自己的 Python 解释器到 /root/.local/share/uv/python/
+# 需要复制到最终镜像，否则虚拟环境中的符号链接会失效
+RUN mkdir -p /opt/python && \
+    cp -r /root/.local/share/uv/python /opt/
+
+# 阶段 2: 最终镜像
+FROM python:{{python_version}}-slim-bookworm
+
+# 设置环境变量
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /app
+
+# 从 builder 阶段复制 uv 管理的 Python
+COPY --from=builder /opt/python /root/.local/share/uv/python
+
+# 从 builder 阶段复制虚拟环境
+COPY --from=builder /app/.venv /app/.venv
+
+# 设置 PATH 使用虚拟环境中的 Python
+ENV PATH="/app/.venv/bin:$PATH"
+
+# 复制项目文件
+COPY config/ ./config/
+COPY src/ ./src/
+COPY scripts/ ./scripts/
+
+# 暴露端口
+EXPOSE {{http_port}}
+
+# 健康检查
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD python -c "import httpx; httpx.get('http://localhost:{{http_port}}/health')" || exit 1
+
+# 启动命令
+CMD ["python", "-m", "src.main", "-m", "http", "-p", "{{http_port}}"]
+{% endif %}

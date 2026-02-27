@@ -1,0 +1,32 @@
+"""
+工具模块
+
+提供 Agent 可调用的工具函数。
+使用 LangChain 的 @tool 装饰器定义工具。
+"""
+
+from langchain_core.tools import tool
+
+# 从子模块导入所有工具
+from .time_tools import get_current_time, get_current_date
+from .calculator import calculate, evaluate
+from .file_reader import read_file, read_lines, read_file_range
+from .web_search import web_search
+
+# 默认工具列表
+DEFAULT_TOOLS = [
+    get_current_time,
+    get_current_date,
+]
+
+__all__ = [
+    "get_current_time",
+    "get_current_date",
+    "calculate",
+    "evaluate",
+    "read_file",
+    "read_lines",
+    "read_file_range",
+    "web_search",
+    "DEFAULT_TOOLS",
+]

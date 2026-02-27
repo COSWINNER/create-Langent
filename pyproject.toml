@@ -1,0 +1,73 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "create-langent"
+version = "0.1.0"
+description = "Langent - 快速创建基于 LangGraph 和 LangChain 的 AI Agent 项目"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+authors = [
+    {name = "Langent Team"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Topic :: Software Development :: Build Tools",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "click>=8.0.0",
+    "jinja2>=3.1.0",
+    "pydantic>=2.0.0",
+    "questionary>=2.0.0",
+    "rich>=13.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+    "ruff>=0.1.0",
+]
+
+[project.scripts]
+langent = "langent.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/yourusername/create-langent"
+Repository = "https://github.com/yourusername/create-langent"
+
+[tool.hatch.build.targets.wheel]
+packages = ["langent"]
+
+[tool.hatch.build]
+include = [
+    "langent/templates/**/*",
+    "langent/examples/**/*",
+]
+
+[tool.uv]
+python-preference = "only-managed"
+
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+select = [
+    "E",  # pycodestyle errors
+    "F",  # Pyflakes
+    "I",  # isort
+    "N",  # pep8-naming
+    "W",  # pycodestyle warnings
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
